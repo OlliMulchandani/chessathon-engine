@@ -35,6 +35,7 @@ import numpy as np
 
 from .engine import (
     iterative_deepening, new_tt, new_search_state, MAX_DEPTH,
+    root_search, INF, C_STOP,
 )
 from .fenio import from_fen, move_to_uci
 from .bitboard import gen_legal, new_buffers
@@ -112,7 +113,37 @@ def search_position(fen, time_left_ms, max_depth=MAX_DEPTH):
     score = int(_OUT[1])
     nodes = int(_CTL[0])
     if mv == 0:
-        # search produced nothing usable (should not happen) -- fall back
+        # No depth completed even a single fully-searched root move (e.g. an
+        # extremely tight remaining clock, or unexpected per-call overhead).
+        # Falling back to _FB_MOVES[0, 0] here would return a completely
+        # unevaluated move -- this is the exact mechanism that hung a queen
+        # for free in a live round: negamax discards a move's score and
+        # returns without recording anything when it's interrupted mid-search,
+        # so if that happens on the very first move at the very first depth,
+        # there is no evaluated move to fall back to at all.
+        #
+        # A bare static eval isn't enough to fix this: evaluate() only scores
+        # material as it stands *before* the opponent's reply, so it cannot
+        # see that a piece is about to be captured -- exactly the blind spot
+        # that let the queen hang in the first place. Instead, run one
+        # guaranteed-cheap *real* search (depth 2, so it sees the opponent's
+        # best reply) using the same validated root_search/negamax, on its
+        # own short deadline independent of the one that just ran out. Any
+        # jitted function this touches is already compiled by this point
+        # (compilation happens whole, before a function's first call even
+        # starts running its own logic -- it cannot itself be interrupted by
+        # our time checks), so this runs at full native speed regardless of
+        # why the primary search came up empty.
+        fallback_deadline = time.monotonic() + min(max(time_left_ms / 1000.0 * 0.5, 0.05), 1.0)
+        _TCTL[0] = fallback_deadline
+        _CTL[C_STOP] = 0
+        root_search(st, 2, np.uint32(0), np.int32(-INF), np.int32(INF),
+                     _MOVES, _MSCORES, _UNDO,
+                     _TT_KEY, _TT_DEPTH, _TT_FLAG, _TT_VAL, _TT_MOVE,
+                     _KILLERS, _HISTORY, _HIST, hist_len, _CTL, _TCTL, _OUT)
+        mv2 = np.uint32(_OUT[0])
+        if mv2 != 0:
+            return move_to_uci(mv2), int(_OUT[1]), 0, int(_CTL[0])
         return move_to_uci(_FB_MOVES[0, 0]), score, depth_done, nodes
     return move_to_uci(mv), score, depth_done, nodes
 

@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
 # Builds agent.zip for submission: agent.py plus any model/data files, all
 # flattened to the zip root (the docs' pictured layout has no subfolder —
-# "these sit at its root, not inside a folder" — so the Syzygy tablebase
-# files under tb/syzygy/ get flattened alongside agent.py, not shipped as a
-# tb/syzygy/ tree, even though they live in a subdirectory in this repo for
-# tidiness). Checked against the 50MB unzipped limit, then smoke-tested from
-# a clean unzip so what gets uploaded is exactly what gets tested.
+# "these sit at its root, not inside a folder"). Checked against the 50MB
+# unzipped limit, then smoke-tested from a clean unzip so what gets uploaded
+# is exactly what gets tested.
+#
+# Deliberately does NOT bundle the Syzygy tablebases from tb/syzygy/, even
+# though earlier versions of this script did. The organisers clarified the
+# third-party-engine ban covers this: "a database of engine moves or
+# evaluations shipped for lookup at runtime is an engine, not training
+# data" -- which is exactly what a Syzygy tablebase is (a precomputed
+# database of perfect evaluations, looked up by position, not computed by
+# our own search or learned by our own model). Not worth the compliance
+# risk, retroactive disqualification included. See tb/REPORT.md for what
+# the feature used to do; it's kept in the repo for reference only and must
+# never be wired back into what ships.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -19,9 +28,6 @@ for f in nn_weights.npz model.onnx; do
     cp "$f" "$STAGE/"
   fi
 done
-if [ -d tb/syzygy ]; then
-  cp tb/syzygy/*.rtbw tb/syzygy/*.rtbz "$STAGE/" 2>/dev/null || true
-fi
 
 rm -f agent.zip
 (cd "$STAGE" && zip -q -r - .) > agent.zip
