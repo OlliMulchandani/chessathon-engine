@@ -19,6 +19,7 @@ _DEBUG = bool(os.environ.get("AGENT_DEBUG"))
 
 import chess
 import chess.polyglot
+import chess.syzygy
 
 sys.setrecursionlimit(10_000)
 
@@ -118,6 +119,19 @@ history_table = {}
 persistent_history = {}   # zobrist hash -> number of times this exact position occurred
 search_counts = {}        # zobrist hash -> occurrences along the current search path
 killer_moves = [(None, None) for _ in range(MAX_DEPTH + 32)]
+
+# Correction history: how far off the static eval tends to run for positions
+# sharing a pawn structure, learned from the search's own results and used to
+# de-bias the static eval wherever it's trusted directly (reverse futility
+# and futility pruning). Widely adopted since 2023 (first shipped in Caissa,
+# now standard in Stockfish) as a cheap way to teach a fast eval about
+# patterns -- fortresses, blocked structures -- that only show up once you've
+# actually searched a few plies deep. Indexed by the exact pawn bitboards
+# rather than a reduced hash, so entries never collide.
+CORR_HIST_SCALE = 256                    # grain: stored value / SCALE = eval-point correction
+CORR_HIST_MAX = 100 * CORR_HIST_SCALE    # cap: correction never exceeds +-100 eval points
+CORR_HIST_MAX_ENTRIES = 200_000
+correction_history = {}
 
 nodes = 0
 deadline = 0.0
@@ -238,6 +252,35 @@ def evaluate(board):
     score += 8 if board.turn == chess.WHITE else -8  # tempo
 
     return round(score) if board.turn == chess.WHITE else -round(score)
+
+
+def _corr_key(board):
+    # Pawn structure (exact bitboards, not a reduced hash, so this never
+    # collides) plus side to move. Positions sharing a pawn skeleton tend to
+    # share the same evaluation blind spots -- closed structures, fortresses,
+    # opposite-colour-bishop drawishness -- which is exactly what correction
+    # history is meant to catch.
+    return (board.turn,
+            board.pieces_mask(chess.PAWN, chess.WHITE),
+            board.pieces_mask(chess.PAWN, chess.BLACK))
+
+
+def _corrected_eval(board, raw_eval):
+    return raw_eval + correction_history.get(_corr_key(board), 0) // CORR_HIST_SCALE
+
+
+def _update_correction_history(board, depth, raw_eval, search_score):
+    key = _corr_key(board)
+    diff = (search_score - raw_eval) * CORR_HIST_SCALE
+    bonus = max(-CORR_HIST_MAX, min(CORR_HIST_MAX, diff * depth // 8))
+    old = correction_history.get(key, 0)
+    # History-gravity update: pulls toward the new sample, harder when the
+    # existing estimate and the new one disagree, self-limiting so a single
+    # noisy result can't swing the entry outside CORR_HIST_MAX.
+    updated = old + bonus - old * abs(bonus) // CORR_HIST_MAX
+    correction_history[key] = max(-CORR_HIST_MAX, min(CORR_HIST_MAX, updated))
+    if len(correction_history) > CORR_HIST_MAX_ENTRIES:
+        correction_history.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -362,7 +405,7 @@ def negamax(board, depth, alpha, beta, ply, allow_null=True):
         return 0
 
     key = chess.polyglot.zobrist_hash(board)
-    if _occurrences(key) >= 2:
+    if _occurrences(key) >= 3:
         return 0
 
     if depth <= 0:
@@ -385,6 +428,20 @@ def negamax(board, depth, alpha, beta, ply, allow_null=True):
                 return e_value
 
     in_check = board.is_check()
+
+    # Reverse futility pruning: if we're already comfortably above beta on the
+    # static eval alone, a full search is very unlikely to change that at low
+    # depth. Skipped near mate scores since evaluate() isn't a mate score.
+    # static_eval is corrected by correction_history (see _corrected_eval);
+    # raw_eval is kept separate since that's what the correction is measured
+    # against once the search score for this node comes back.
+    raw_eval = None
+    static_eval = None
+    if not in_check and abs(beta) < MATE_SCORE - 1000:
+        raw_eval = evaluate(board)
+        static_eval = _corrected_eval(board, raw_eval)
+        if depth <= 3 and static_eval - 85 * depth >= beta:
+            return static_eval - 85 * depth
 
     if (allow_null and not in_check and depth >= 3
             and _has_non_pawn_material(board, board.turn)):
@@ -410,13 +467,25 @@ def negamax(board, depth, alpha, beta, ply, allow_null=True):
     best_score = -INF
     best_move = None
 
+    # Futility pruning: at shallow depth, a quiet move that can't plausibly
+    # reach alpha even with a generous margin isn't worth a full recursive
+    # search. Never applied to the first (best-ordered) move, so best_move
+    # is always set from a fully-searched candidate.
+    futile = not in_check and depth <= 2 and static_eval is not None and abs(alpha) < MATE_SCORE - 1000
+    futility_margin = 120 * depth
+
     for i, move in enumerate(moves):
         is_capture = board.is_capture(move)
+        gives_check = board.gives_check(move)
         extension = 1 if in_check else 0
+
+        if (futile and i > 0 and not is_capture and move.promotion is None
+                and not gives_check and static_eval + futility_margin <= alpha):
+            continue
 
         reduction = 0
         if (depth >= 3 and i >= 3 and not is_capture and not in_check
-                and move.promotion is None and not board.gives_check(move)):
+                and move.promotion is None and not gives_check):
             reduction = 2 if i >= 8 else 1
 
         key_child = _push_search(board, move)
@@ -441,6 +510,12 @@ def negamax(board, depth, alpha, beta, ply, allow_null=True):
                 history_table[(board.turn, move.from_square, move.to_square)] = (
                     history_table.get((board.turn, move.from_square, move.to_square), 0) + depth * depth)
             break
+
+    # Only quiet-best-move results teach correction history anything useful:
+    # a capture's score is dominated by the material it wins or loses, which
+    # has nothing to do with whether the *positional* static eval was biased.
+    if raw_eval is not None and abs(best_score) < MATE_SCORE - 1000 and not board.is_capture(best_move):
+        _update_correction_history(board, depth, raw_eval, best_score)
 
     if len(TT) > TT_MAX_ENTRIES:
         TT.clear()
@@ -541,9 +616,188 @@ def _search(board, time_left_ms):
     return best_move
 
 
+# ---------------------------------------------------------------------------
+# Syzygy tablebase probing
+#
+# The FEN alone never carries enough pieces to reach these tables mid-game
+# except in the endgame, which is exactly where they matter: below the
+# shipped piece count, the result is game-theoretically solved, and no
+# search depth can improve on it. Coverage is the complete 3- and 4-piece
+# sets plus a hand-picked subset of 5-piece classes -- see tb/REPORT.md for
+# exactly which, and how this integration's three known bugs (silently
+# skipping the mirrored material key, answering a "win" that actually
+# requires an uncovered promotion, and reading is_zeroing after the push
+# instead of before) were found and fixed.
+# ---------------------------------------------------------------------------
+
+_TB_CANDIDATE_DIRS = [
+    os.path.dirname(os.path.abspath(__file__)),                              # flat zip layout (shipped)
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "tb", "syzygy"),  # local dev layout
+]
+
+
+def _resolve_syzygy_dir():
+    override = os.environ.get("AICHESSATHON_SYZYGY_PATH")
+    if override:
+        return override
+    for candidate in _TB_CANDIDATE_DIRS:
+        try:
+            if os.path.isdir(candidate) and any(f.endswith(".rtbw") for f in os.listdir(candidate)):
+                return candidate
+        except OSError:
+            continue
+    return _TB_CANDIDATE_DIRS[0]
+
+
+SYZYGY_DIR = _resolve_syzygy_dir()
+_TB_ABSOLUTE_MAX_PIECES = 5
+
+_tb_loaded = False
+_tb = None
+_tb_covered = set()
+_tb_max_pieces = 0
+
+
+def _tb_load():
+    global _tb_loaded, _tb, _tb_covered, _tb_max_pieces
+    if _tb_loaded:
+        return
+    _tb_loaded = True  # set first: a failed load must not be retried per-probe
+    if not os.path.isdir(SYZYGY_DIR):
+        return
+    try:
+        tb = chess.syzygy.open_tablebase(SYZYGY_DIR)
+    except Exception:
+        return
+    # Read coverage off the loaded object rather than filenames: python-chess
+    # registers each table under both its key and its mirrored key ("KQvKB"
+    # and "KBvKQ"), matching whichever calc_key() hands back depending on
+    # which colour is the stronger side. Parsing filenames alone silently
+    # misses the mirrored half and disables the tablebase whenever White
+    # happens to be the weaker side.
+    try:
+        covered = set(tb.wdl)
+    except Exception:
+        covered = set()
+    if not covered:
+        try:
+            tb.close()
+        except Exception:
+            pass
+        return
+    biggest = max(len(k) - k.count("v") for k in covered)
+    _tb = tb
+    _tb_covered = covered
+    _tb_max_pieces = min(biggest, _TB_ABSOLUTE_MAX_PIECES)
+
+
+def _tb_coverable(board):
+    if _tb is None:
+        return False
+    if chess.popcount(board.occupied) > _tb_max_pieces:
+        return False
+    # Syzygy tables assume no castling rights remain.
+    if board.has_castling_rights(chess.WHITE) or board.has_castling_rights(chess.BLACK):
+        return False
+    try:
+        return chess.syzygy.calc_key(board) in _tb_covered
+    except Exception:
+        return False
+
+
+def _tb_child_score(board, move):
+    """Sort key for one root move, bigger is better for the side to move in
+    `board`. (wdl, mate_now, zeroing_pref, progress_pref, dtz_pref) -- wdl is
+    the only term correctness depends on; the rest only break ties between
+    moves that already reach the same result.
+    """
+    # Must be read before the push: is_zeroing() inspects whatever position
+    # the board is currently in, so after a push it reports on the wrong one.
+    zeroing = board.is_zeroing(move)
+    board.push(move)
+    try:
+        if board.is_checkmate():
+            return (2, 1, 1, 1, 0)
+        if board.is_stalemate() or board.is_insufficient_material():
+            return (0, 0, 0, 0, 0)
+        try:
+            wdl = -_tb.probe_wdl(board)
+        except Exception:
+            return None
+        repeating = board.is_repetition(2)
+        if wdl > 0:
+            zeroing_pref = 1 if zeroing else 0
+            progress_pref = 0 if repeating else 1
+        elif wdl < 0:
+            zeroing_pref = 0 if zeroing else 1
+            progress_pref = 1 if repeating else 0
+        else:
+            zeroing_pref = 0
+            progress_pref = 1 if repeating else 0
+        dtz_pref = 0
+        try:
+            child_dtz = _tb.probe_dtz(board)
+        except Exception:
+            child_dtz = None
+        if child_dtz is not None:
+            magnitude = abs(child_dtz)
+            if wdl > 0:
+                dtz_pref = -magnitude
+            elif wdl < 0:
+                dtz_pref = magnitude
+        return (wdl, 0, zeroing_pref, progress_pref, dtz_pref)
+    finally:
+        board.pop()
+
+
+def best_tb_move(board):
+    """A game-theoretically optimal move under the shipped tables, or None to
+    mean "fall back to normal search" (not an error). Never raises, never
+    mutates `board`.
+    """
+    try:
+        _tb_load()
+        if _tb is None:
+            return None
+        if board.is_game_over(claim_draw=False):
+            return None
+        if not _tb_coverable(board):
+            return None
+        legal = list(board.legal_moves)
+        if not legal:
+            return None
+        best_move = None
+        best_key = None
+        scored = 0
+        for move in legal:
+            key = _tb_child_score(board, move)
+            if key is None:
+                continue
+            scored += 1
+            if best_key is None or key > best_key:
+                best_key, best_move = key, move
+        if best_key is None:
+            return None
+        # A promotion can leave coverage (it changes the material class
+        # rather than just shrinking it). If any legal move is unprobeable,
+        # its true value is unknown and might be the only move that holds
+        # the result -- answering anyway on the theory that "nothing beats a
+        # visible win" is wrong when the actual win requires the invisible
+        # promotion. Bail out and let search promote instead; it's good at
+        # that, and coverage only lapses once a pawn reaches the 7th rank.
+        if scored != len(legal):
+            return None
+        return best_move
+    except Exception:
+        return None
+
+
 def get_move(fen: str, time_left_ms: int) -> str:
     try:
         board = chess.Board(fen)
+        tb_move = best_tb_move(board)
+        if tb_move is not None:
+            return tb_move.uci()
         move = _search(board, time_left_ms)
         return move.uci()
     except Exception:
