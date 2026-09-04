@@ -126,7 +126,8 @@ def test_search_leaves_state_untouched():
         for i, h in enumerate(A._game_hashes):
             A._HIST[i] = np.uint64(h)
         from fastcore.engine import iterative_deepening
-        iterative_deepening(st, 6, time.monotonic() + 0.5,
+        # Third argument is now a NODE budget, not a wall-clock deadline.
+        iterative_deepening(st, 6, 2_000_000,
                             A._MOVES, A._MSCORES, A._UNDO,
                             A._TT_KEY, A._TT_DEPTH, A._TT_FLAG, A._TT_VAL, A._TT_MOVE,
                             A._KILLERS, A._HISTORY, A._HIST, hist_len,
@@ -288,9 +289,11 @@ def test_repetition_threshold():
         st2 = from_fen(fen)
         for i in range(occurrences):
             A._HIST[i] = np.uint64(key)
-        A._TCTL[0] = time.monotonic() + 5
-        A._CTL[1] = 0
-        A._CTL[0] = 0
+        A._CTL[1] = 0            # C_STOP
+        A._CTL[0] = 0            # C_NODES
+        A._CTL[2] = 10_000_000   # C_MAXNODES -- ample for a depth-3 probe.
+        # Must be set: the budget check is now `nodes >= ctl[C_MAXNODES]`, so
+        # leaving it at 0 would abort the search on its very first node.
         return int(negamax(st2, 3, np.int32(-INF), np.int32(INF), 0, True,
                            A._MOVES, A._MSCORES, A._UNDO,
                            A._TT_KEY, A._TT_DEPTH, A._TT_FLAG, A._TT_VAL, A._TT_MOVE,

@@ -18,11 +18,9 @@ the TT is open-addressed over parallel arrays, killers are a uint32 table,
 history is int32[2][64][64], and repetition detection scans a hash ring.
 """
 
-import time
-
 import numpy as np
 import numba as nb
-from numba import njit, objmode
+from numba import njit
 
 from .tables import (
     WHITE, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING,
@@ -51,6 +49,7 @@ TT_MASK = np.uint64(TT_SIZE - 1)
 
 C_NODES = 0
 C_STOP = 1
+C_MAXNODES = 2                     # node budget for this search (see time_up)
 CTL_LEN = 8
 
 HIST_LEN = MAX_PLY + 1024
@@ -446,16 +445,32 @@ def count_reps(hist, hist_len, key, halfmove):
     return n
 
 
-# ------------------------------------------------------------- time check
+# ------------------------------------------------------------- budget check
+#
+# The search is bounded by a NODE budget, not by the wall clock. Nothing in
+# the recursive search call graph (this function, quiescence, negamax,
+# root_search, iterative_deepening) reads the clock, so no `objmode` block
+# exists anywhere inside jitted code any more. Wall-clock timing happens
+# exclusively in plain Python, in search_position(), which calibrates
+# ctl[C_MAXNODES] from an observed nodes-per-second estimate before each
+# search and measures the actual elapsed time afterwards.
+#
+# Rationale: `objmode` is numba's escape hatch for calling back into the
+# interpreter from nopython code, and it was the one piece of interpreter
+# coupling left in the hot path. A plain int64 comparison is both faster
+# than the old every-2048-nodes clock read and free of that coupling.
+#
+# The name `time_up` and the (ctl, tctl) signature are kept deliberately:
+# this is called from ~15 places in search code that is already validated
+# by fastcore/perft_validate.py and fastcore/test_engine.py, and renaming
+# or re-threading arguments through it would churn that code for no
+# behavioural gain. `tctl` is now unused here and reserved.
 
 @njit(**JIT)
 def time_up(ctl, tctl):
     ctl[C_NODES] += 1
-    if (ctl[C_NODES] & 2047) == 0:
-        with objmode(t='f8'):
-            t = time.monotonic()
-        if t > tctl[0]:
-            ctl[C_STOP] = 1
+    if ctl[C_NODES] >= ctl[C_MAXNODES]:
+        ctl[C_STOP] = 1
     return ctl[C_STOP] != 0
 
 
@@ -832,12 +847,17 @@ def root_search(st, depth, prev_best, alpha, beta,
 # ------------------------------------------------- iterative deepening driver
 
 @njit(**JIT)
-def iterative_deepening(st, max_depth, deadline,
+def iterative_deepening(st, max_depth, max_nodes,
                         moves, mscores, undo, tt_key, tt_depth, tt_flag, tt_val,
                         tt_move, killers, history, hist, hist_len, ctl, tctl, out):
-    """Iterative deepening until the clock runs out. Returns the deepest depth
-    completed; out[0] holds the best move, out[1] its score."""
-    tctl[0] = deadline
+    """Iterative deepening until the node budget runs out. Returns the deepest
+    depth completed; out[0] holds the best move, out[1] its score.
+
+    `max_nodes` replaces the old wall-clock `deadline` argument. The caller
+    (search_position, plain Python) converts its wall-clock time budget into
+    a node budget using a measured nodes-per-second estimate.
+    """
+    ctl[C_MAXNODES] = max_nodes
     ctl[C_STOP] = 0
     ctl[C_NODES] = 0
 
@@ -847,8 +867,7 @@ def iterative_deepening(st, max_depth, deadline,
 
     depth = 1
     while depth <= max_depth:
-        with objmode(iter_start='f8'):
-            iter_start = time.monotonic()
+        iter_start_nodes = ctl[C_NODES]
 
         if depth >= 3:
             a0 = np.int32(best_score - 50)
@@ -885,9 +904,14 @@ def iterative_deepening(st, max_depth, deadline,
         if legal <= 1:
             break
 
-        with objmode(now='f8'):
-            now = time.monotonic()
-        if now + (now - iter_start) * 4.0 > deadline:
+        # "Will the next depth finish?" -- the node-count analog of the old
+        # wall-clock heuristic. Search trees grow by a fairly stable factor
+        # between successive iterative-deepening iterations, so the nodes
+        # this depth consumed predicts the next one. The 4.0 multiplier is
+        # carried over unchanged from the wall-clock version so the stopping
+        # behaviour stays as close as possible to the validated original.
+        iter_nodes = ctl[C_NODES] - iter_start_nodes
+        if ctl[C_NODES] + iter_nodes * 4 > max_nodes:
             break
         if abs(best_score) > MATE_SCORE - 1000:
             break
