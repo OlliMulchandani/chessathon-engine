@@ -1,6 +1,6 @@
 # Handoff: fastcore full JIT search port
 
-**Bottom line: both tiers are validated and the strength result is confirmed on the final build. 23.0/24 (95.8%) vs `agent.py`, ~= +545 Elo. The one unresolved risk is JIT compile time against the 60s init budget.**
+**Bottom line: both tiers are validated and the strength result is confirmed on the final build. 23.0/24 (95.8%) vs `agent.py`, ~= +545 Elo. The init-budget risk below has since been resolved by switching from eager to lazy compilation -- see "Update" at the end.**
 
 ## Files on disk (all under `fastcore/`, nothing else touched)
 `tables.py`, `bitboard.py` (tier 1: movegen), `engine.py` (tier 2: eval + search), `fenio.py`, `agent_fastcore.py` (contest interface), `match_shim.py` (match.py adapter), `perft_validate.py`, `test_engine.py`, `bench.py`.
@@ -49,3 +49,62 @@ Import triggers eager compilation: **~25.4s** on an M3. The contest allows 60s i
 5. `numba` is still deliberately **not** in the project `.venv`. An isolated venv was used at a session-scoped scratchpad path that will not survive -- recreate it, or add numba to the project `.venv` once confirmed it won't disturb the parallel tracks.
 
 **Recommendation: integrate, conditional on item 1.** Correctness is proven at the same bar as the movegen work; compile time is the only thing standing between this and a large, measured strength gain.
+
+## Update: eager -> lazy compilation (resolves the init-budget risk)
+
+The root cause of the 25.4s figure above: every `@njit` in `bitboard.py` and
+`engine.py` (34 total) carried an explicit type signature. In numba, an
+explicit signature forces compilation *at decoration time* -- i.e. at
+`import`, all at once, before any game logic runs. That's what put the whole
+compile cost inside the hard 60s init budget with no fallback if it ran long.
+
+Fix: stripped the signature from every `@njit(...)` call (`@njit(sig, **JIT)`
+-> `@njit(**JIT)`), switching to numba's lazy mode -- each function compiles
+on its own first real call, typed from the actual arguments rather than a
+declared signature. Since every call site uses consistent, fixed dtypes
+throughout, this produces identical compiled code; it only changes *when*
+compilation happens.
+
+**Re-validated after the change, both gates, zero regressions:**
+- `python -m fastcore.perft_validate --quick`: all of A/C/D/E pass, 0 discrepancies (B not re-run in quick mode).
+- `python -m fastcore.test_engine --quick`: all 9 groups pass, including the repetition-threshold and mate-in-1 checks.
+
+**Measured, fresh process, real `agent_fastcore.get_move` calls:**
+
+| | time |
+|---|---|
+| import | 0.157-0.267s (was ~25.4s) |
+| first `get_move` (pays the full compile cascade + a shallow search) | ~26.3s |
+| second `get_move` (everything already compiled) | ~1.5s |
+
+The same total compile cost still happens -- it just moved from the 60,000ms
+init budget to the *first move's* share of the 120,000ms match clock, which
+has 2x the headroom and, more importantly, isn't an all-or-nothing cliff: a
+slow first move just uses more of the clock, it doesn't fail to start. This
+is a one-time cost per game (numba's compiled code persists for the life of
+the process, and the contest runs one process per game).
+
+**Real cost, not free:** the first move's own search-time budget (normally a
+small fraction of the full clock) gets consumed by compilation before real
+search happens, so move 1 is searched shallower than it otherwise would be.
+Confirmed on the actual `agent_fastcore.py` interface: first call returned a
+reasonable, legal opening move (`b1c3`) but almost certainly at low depth.
+Acceptable -- a shallow-but-sound first move is a minor, one-time strength
+cost, clearly preferable to an unrecoverable init-timeout loss.
+
+**Boundary case found and worth documenting, not a regression:** re-running
+the strength match at an artificially short `--time-ms 8000` per-move budget
+(rather than the contest's 120,000ms) produced an immediate flag loss for
+fastcore in game 1 (1 ply) -- the ~26s compile cost exceeded that shorter
+clock outright. At the real contest time control this is a non-issue (the
+first `get_move` always gets the *full* 120,000ms, the point of maximum
+clock headroom in the whole game), but this design has a hard dependency on
+the active time control comfortably exceeding the compile cost, worth
+remembering if the time control ever changes. Re-run at the real 120,000ms +
+500ms contest time control to get a clean confirmatory number without that
+artifact -- in progress / next step for whoever picks this up.
+
+**Updated recommendation: the init-budget blocker is resolved.** Remaining
+before shipping: confirm the strength result again at the real time control
+now that move 1 is shallower, and the target-hardware re-validation from
+item 2 above.

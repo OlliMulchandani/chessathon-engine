@@ -58,14 +58,14 @@ JIT = dict(cache=False, nogil=True, fastmath=False)
 
 # --------------------------------------------------------------- bit helpers
 
-@njit(nb.int64(nb.uint64), **JIT)
+@njit(**JIT)
 def lsb_index(bb):
     """Index of the least significant set bit. bb must be non-zero."""
     iso = bb & ((~bb) + _ONE)
     return np.int64(DEBRUIJN_INDEX[(iso * _DEB) >> np.uint64(58)])
 
 
-@njit(nb.int64(nb.uint64), **JIT)
+@njit(**JIT)
 def msb_index(bb):
     """Index of the most significant set bit. bb must be non-zero."""
     x = bb
@@ -79,7 +79,7 @@ def msb_index(bb):
     return np.int64(DEBRUIJN_INDEX[(iso * _DEB) >> np.uint64(58)])
 
 
-@njit(nb.int64(nb.uint64), **JIT)
+@njit(**JIT)
 def popcount(bb):
     m1 = np.uint64(0x5555555555555555)
     m2 = np.uint64(0x3333333333333333)
@@ -90,14 +90,14 @@ def popcount(bb):
     return np.int64((v * np.uint64(0x0101010101010101)) >> np.uint64(56))
 
 
-@njit(nb.uint64(nb.int64), **JIT)
+@njit(**JIT)
 def sqbb(sq):
     return _ONE << np.uint64(sq)
 
 
 # ----------------------------------------------------------- sliding attacks
 
-@njit(nb.uint64(nb.int64, nb.uint64), **JIT)
+@njit(**JIT)
 def bishop_attacks(sq, occ):
     att = _ZERO
     # NE (dir 1) and NW (dir 7) run toward higher squares -> first blocker is lsb
@@ -117,7 +117,7 @@ def bishop_attacks(sq, occ):
     return att
 
 
-@njit(nb.uint64(nb.int64, nb.uint64), **JIT)
+@njit(**JIT)
 def rook_attacks(sq, occ):
     att = _ZERO
     # N (0) and E (2) -> higher squares
@@ -137,14 +137,14 @@ def rook_attacks(sq, occ):
     return att
 
 
-@njit(nb.uint64(nb.int64, nb.uint64), **JIT)
+@njit(**JIT)
 def queen_attacks(sq, occ):
     return bishop_attacks(sq, occ) | rook_attacks(sq, occ)
 
 
 # ------------------------------------------------------------ square attacks
 
-@njit(nb.boolean(nb.uint64[:], nb.int64, nb.int64), **JIT)
+@njit(**JIT)
 def is_attacked(st, sq, by_color):
     """True if `sq` is attacked by any piece of `by_color`."""
     base = by_color * 6
@@ -167,7 +167,7 @@ def is_attacked(st, sq, by_color):
     return False
 
 
-@njit(nb.boolean(nb.uint64[:], nb.int64), **JIT)
+@njit(**JIT)
 def in_check(st, color):
     k = st[BB_BASE + color * 6 + KING]
     if k == _ZERO:
@@ -177,7 +177,7 @@ def in_check(st, color):
 
 # -------------------------------------------------------- piece manipulation
 
-@njit(nb.void(nb.uint64[:], nb.int64, nb.int64), **JIT)
+@njit(**JIT)
 def add_piece(st, pc, sq):
     b = sqbb(sq)
     st[BB_BASE + pc] |= b
@@ -187,7 +187,7 @@ def add_piece(st, pc, sq):
     st[ZOBRIST] ^= ZOB_PIECE[pc, sq]
 
 
-@njit(nb.void(nb.uint64[:], nb.int64, nb.int64), **JIT)
+@njit(**JIT)
 def remove_piece(st, pc, sq):
     b = ~sqbb(sq)
     st[BB_BASE + pc] &= b
@@ -197,7 +197,7 @@ def remove_piece(st, pc, sq):
     st[ZOBRIST] ^= ZOB_PIECE[pc, sq]
 
 
-@njit(nb.void(nb.uint64[:], nb.int64, nb.int64, nb.int64), **JIT)
+@njit(**JIT)
 def move_piece(st, pc, frm, to):
     b = sqbb(frm) | sqbb(to)
     st[BB_BASE + pc] ^= b
@@ -210,7 +210,7 @@ def move_piece(st, pc, frm, to):
 
 # ----------------------------------------------------------- move encoding
 
-@njit(nb.uint32(nb.int64, nb.int64, nb.int64, nb.int64), **JIT)
+@njit(**JIT)
 def encode(frm, to, promo, flag):
     return np.uint32(frm | (to << 6) | (promo << 12) | (flag << 15))
 
@@ -233,7 +233,7 @@ def mv_flag(mv):
 
 # ------------------------------------------------------- move generation
 
-@njit(nb.int64(nb.uint64[:], nb.uint32[:, :], nb.int64), **JIT)
+@njit(**JIT)
 def gen_pseudo(st, moves, ply):
     """Generate pseudo-legal moves into moves[ply]. Returns the count.
 
@@ -421,7 +421,7 @@ def gen_pseudo(st, moves, ply):
 
 # ------------------------------------------------------------ make / unmake
 
-@njit(nb.void(nb.uint64[:], nb.uint32, nb.uint64[:, :], nb.int64), **JIT)
+@njit(**JIT)
 def make_move(st, mv, undo, ply):
     m = np.int64(mv)
     frm = m & 63
@@ -498,7 +498,7 @@ def make_move(st, mv, undo, ply):
     undo[ply, U_CAPTURED] = np.uint64(captured)
 
 
-@njit(nb.void(nb.uint64[:], nb.uint32, nb.uint64[:, :], nb.int64), **JIT)
+@njit(**JIT)
 def unmake_move(st, mv, undo, ply):
     m = np.int64(mv)
     frm = m & 63
@@ -547,7 +547,7 @@ def unmake_move(st, mv, undo, ply):
 
 # ------------------------------------------------------- legal move filtering
 
-@njit(nb.int64(nb.uint64[:], nb.uint32[:, :], nb.uint64[:, :], nb.int64), **JIT)
+@njit(**JIT)
 def gen_legal(st, moves, undo, ply):
     """Generate fully legal moves in place into moves[ply]; returns the count."""
     n = gen_pseudo(st, moves, ply)
@@ -566,8 +566,7 @@ def gen_legal(st, moves, undo, ply):
 
 # ------------------------------------------------------------------- perft
 
-@njit(nb.uint64(nb.uint64[:], nb.uint32[:, :], nb.uint64[:, :], nb.int64, nb.int64),
-      **JIT)
+@njit(**JIT)
 def perft(st, moves, undo, depth, ply):
     if depth == 0:
         return np.uint64(1)

@@ -6,12 +6,25 @@ into `tools/match.py` opposite the current `agent.py`.
 Per-game state (TT, history heuristic, killers, repetition memory) lives in this
 module's globals, so `tools/match.py`'s per-game module reload gives each game a
 clean slate -- while `fastcore.engine` itself is imported once per process and
-keeps its compiled code, so the ~25s JIT cost is paid once rather than per game.
+keeps its compiled code, so the JIT cost is paid once rather than per game.
 
-NOTE ON IMPORT COST: importing this module triggers eager numba compilation of
-the whole engine. That is deliberate (it belongs in the contest's 60s init
-budget, not in the match clock), but see REPORT for the measured figure and the
-risk it poses on slower sandbox hardware.
+NOTE ON COMPILATION (updated -- was eager, now lazy): every `@njit` in
+`bitboard.py`/`engine.py` used to carry an explicit type signature, which forces
+numba to compile the whole call graph at import time (~8-26s measured on the dev
+machine, highly variable run to run). That put the entire compile cost inside the
+contest's hard 60s init budget, with no room for a slower sandbox core to run
+long and fail to start at all -- an unrecoverable "init" loss regardless of how
+strong the engine is once running.
+
+The signatures were removed so compilation happens lazily, on each function's
+first real call instead. Import is now ~0.15-0.3s. The same compile cost still
+happens -- it just lands inside the *first* `get_move`, which draws from the
+much more forgiving 120,000ms match clock rather than the 60,000ms init budget.
+Measured: first call ~26s (compile cascade + a shallow search), second call
+~1.5s (everything already compiled). The one real cost is a shallower first
+move, since its own time budget gets eaten by compilation before real search
+time -- a small, one-time strength cost far preferable to the failure mode it
+replaces. See REPORT.md for the full before/after measurement.
 """
 
 import os

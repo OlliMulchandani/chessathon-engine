@@ -127,7 +127,7 @@ PASSED_MASK = _pm
 LIGHT_SQUARES = np.uint64(0x55AA55AA55AA55AA)
 
 
-@njit(nb.int32(nb.uint64[:]), **JIT)
+@njit(**JIT)
 def game_phase(st):
     phase = 0
     for c in range(2):
@@ -138,7 +138,7 @@ def game_phase(st):
     return np.int32(phase)
 
 
-@njit(nb.boolean(nb.uint64[:]), **JIT)
+@njit(**JIT)
 def insufficient_material(st):
     """Approximates python-chess: K/K, K+minor/K, K+B/K+B same colour."""
     if (st[BB_BASE + PAWN] | st[BB_BASE + 6 + PAWN]
@@ -164,14 +164,14 @@ def insufficient_material(st):
     return False
 
 
-@njit(nb.boolean(nb.uint64[:], nb.int64), **JIT)
+@njit(**JIT)
 def has_non_pawn_material(st, color):
     base = BB_BASE + color * 6
     return (st[base + KNIGHT] | st[base + BISHOP]
             | st[base + ROOK] | st[base + QUEEN]) != _ZERO
 
 
-@njit(nb.int32(nb.uint64[:], nb.int64, nb.uint64, nb.uint64), **JIT)
+@njit(**JIT)
 def pawn_structure(st, color, pawns, enemy_pawns):
     score = 0
     b = pawns
@@ -190,7 +190,7 @@ def pawn_structure(st, color, pawns, enemy_pawns):
     return np.int32(score)
 
 
-@njit(nb.float64(nb.uint64[:], nb.int64, nb.float64), **JIT)
+@njit(**JIT)
 def king_safety(st, color, phase_frac):
     kbb = st[BB_BASE + color * 6 + KING]
     if kbb == _ZERO:
@@ -213,7 +213,7 @@ def king_safety(st, color, phase_frac):
     return np.float64(score) * phase_frac
 
 
-@njit(nb.int32(nb.uint64[:]), **JIT)
+@njit(**JIT)
 def evaluate(st):
     """Static evaluation from the side-to-move's point of view.
 
@@ -292,7 +292,7 @@ def evaluate(st):
 
 # ------------------------------------------------------------- null moves
 
-@njit(nb.void(nb.uint64[:], nb.uint64[:, :], nb.int64), **JIT)
+@njit(**JIT)
 def make_null(st, undo, ply):
     undo[ply, U_EP] = st[EP_SQ]
     undo[ply, U_ZOBRIST] = st[ZOBRIST]
@@ -306,7 +306,7 @@ def make_null(st, undo, ply):
     st[HALFMOVE] = st[HALFMOVE] + _ONE
 
 
-@njit(nb.void(nb.uint64[:], nb.uint64[:, :], nb.int64), **JIT)
+@njit(**JIT)
 def unmake_null(st, undo, ply):
     st[EP_SQ] = undo[ply, U_EP]
     st[ZOBRIST] = undo[ply, U_ZOBRIST]
@@ -316,7 +316,7 @@ def unmake_null(st, undo, ply):
 
 # ------------------------------------------------------ tactical move gen
 
-@njit(nb.int64(nb.uint64[:], nb.uint32[:, :], nb.int64), **JIT)
+@njit(**JIT)
 def gen_pseudo_tactical(st, moves, ply):
     """Captures (incl. en passant) and ALL promotions.
 
@@ -411,8 +411,7 @@ def gen_pseudo_tactical(st, moves, ply):
 
 # ---------------------------------------------------------------- TT access
 
-@njit(nb.void(nb.uint64[:], nb.int16[:], nb.uint8[:], nb.int32[:], nb.uint32[:],
-              nb.uint64, nb.int64, nb.int64, nb.int64, nb.uint32), **JIT)
+@njit(**JIT)
 def tt_store(tt_key, tt_depth, tt_flag, tt_val, tt_move, key, depth, flag, value, mv):
     idx = np.int64(key & TT_MASK)
     if tt_key[idx] == key and tt_depth[idx] > depth:
@@ -428,7 +427,7 @@ def tt_store(tt_key, tt_depth, tt_flag, tt_val, tt_move, key, depth, flag, value
 
 # ------------------------------------------------------------- repetition
 
-@njit(nb.int64(nb.uint64[:], nb.int64, nb.uint64, nb.int64), **JIT)
+@njit(**JIT)
 def count_reps(hist, hist_len, key, halfmove):
     """Occurrences of `key` within the last `halfmove` positions (inclusive).
 
@@ -449,7 +448,7 @@ def count_reps(hist, hist_len, key, halfmove):
 
 # ------------------------------------------------------------- time check
 
-@njit(nb.boolean(nb.int64[:], nb.float64[:]), **JIT)
+@njit(**JIT)
 def time_up(ctl, tctl):
     ctl[C_NODES] += 1
     if (ctl[C_NODES] & 2047) == 0:
@@ -462,9 +461,7 @@ def time_up(ctl, tctl):
 
 # ------------------------------------------------------------- quiescence
 
-@njit(nb.int32(nb.uint64[:], nb.int32, nb.int32, nb.int64,
-               nb.uint32[:, :], nb.int32[:, :], nb.uint64[:, :],
-               nb.int64[:], nb.float64[:]), **JIT)
+@njit(**JIT)
 def quiescence(st, alpha, beta, ply, moves, mscores, undo, ctl, tctl):
     if time_up(ctl, tctl):
         return 0
@@ -553,11 +550,7 @@ def quiescence(st, alpha, beta, ply, moves, mscores, undo, ctl, tctl):
 
 # ------------------------------------------------------------------ negamax
 
-@njit(nb.int32(nb.uint64[:], nb.int64, nb.int32, nb.int32, nb.int64, nb.boolean,
-               nb.uint32[:, :], nb.int32[:, :], nb.uint64[:, :],
-               nb.uint64[:], nb.int16[:], nb.uint8[:], nb.int32[:], nb.uint32[:],
-               nb.uint32[:, :], nb.int32[:, :, :],
-               nb.uint64[:], nb.int64, nb.int64[:], nb.float64[:]), **JIT)
+@njit(**JIT)
 def negamax(st, depth, alpha, beta, ply, allow_null,
             moves, mscores, undo, tt_key, tt_depth, tt_flag, tt_val, tt_move,
             killers, history, hist, hist_len, ctl, tctl):
@@ -750,11 +743,7 @@ def negamax(st, depth, alpha, beta, ply, allow_null,
 
 # --------------------------------------------------------------- root search
 
-@njit(nb.int64(nb.uint64[:], nb.int64, nb.uint32, nb.int32, nb.int32,
-               nb.uint32[:, :], nb.int32[:, :], nb.uint64[:, :],
-               nb.uint64[:], nb.int16[:], nb.uint8[:], nb.int32[:], nb.uint32[:],
-               nb.uint32[:, :], nb.int32[:, :, :],
-               nb.uint64[:], nb.int64, nb.int64[:], nb.float64[:], nb.int64[:]), **JIT)
+@njit(**JIT)
 def root_search(st, depth, prev_best, alpha, beta,
                 moves, mscores, undo, tt_key, tt_depth, tt_flag, tt_val, tt_move,
                 killers, history, hist, hist_len, ctl, tctl, out):
@@ -842,11 +831,7 @@ def root_search(st, depth, prev_best, alpha, beta,
 
 # ------------------------------------------------- iterative deepening driver
 
-@njit(nb.int64(nb.uint64[:], nb.int64, nb.float64,
-               nb.uint32[:, :], nb.int32[:, :], nb.uint64[:, :],
-               nb.uint64[:], nb.int16[:], nb.uint8[:], nb.int32[:], nb.uint32[:],
-               nb.uint32[:, :], nb.int32[:, :, :],
-               nb.uint64[:], nb.int64, nb.int64[:], nb.float64[:], nb.int64[:]), **JIT)
+@njit(**JIT)
 def iterative_deepening(st, max_depth, deadline,
                         moves, mscores, undo, tt_key, tt_depth, tt_flag, tt_val,
                         tt_move, killers, history, hist, hist_len, ctl, tctl, out):
