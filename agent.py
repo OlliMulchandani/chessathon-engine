@@ -2458,3 +2458,61 @@ def get_move(fen: str, time_left_ms: int) -> str:
         except Exception:
             pass
         return "0000"
+
+
+# ============================================================================
+# CANDIDATE ONLY -- eager JIT warm-up at import time
+#
+# Not present in the shipped agent.py. Motivation: round 15's live log shows
+# the lazy-compile design working as intended (init used 1% of the 90s
+# budget) but paying the ~15-40s compile cost out of the 120s MATCH clock
+# instead -- move 1 alone used 42.1s of it. The init budget has ~89s of
+# unused headroom in that same log. Moving the compile cost there instead
+# frees that ~40s for the first REAL move to search at full depth rather
+# than a compile-contaminated shallow one.
+#
+# Isolation, by construction rather than by cleanup: this calls
+# iterative_deepening() directly (bypassing search_position/get_move
+# entirely) with its OWN freshly-allocated scratch buffers from new_tt() /
+# new_search_state() -- never the shared module-level _TT_KEY/_MOVES/etc.
+# Numba's lazy dispatch specializes on argument TYPES (dtype, ndim, memory
+# layout), not on the identity of a specific array, so compiling against
+# these throwaway buffers produces the exact same compiled code the shared
+# buffers will use -- there is no separate compilation to pay for later.
+# Because it never touches the shared buffers, _game_hashes, or the
+# NPS-calibration state (_nps_samples/_searches_done/_last_overrun), there is
+# nothing to reset afterward: nothing shared was ever written.
+#
+# Bounded on purpose: a small max_depth/max_nodes is enough to compile every
+# function in the call graph, because numba compiles a function's entire
+# body for a given type signature in one shot -- it does not matter that a
+# tiny search only actually executes a subset of that body's branches at
+# runtime, every branch still gets compiled. The wall-clock cost of this
+# call is therefore almost entirely the one-time compile cost, not the
+# (deliberately tiny) search itself.
+#
+# Must never prevent the module from loading or corrupt anything if it goes
+# wrong for any reason (unexpected numba behavior on a different platform,
+# for instance) -- caught broadly, and deliberately silent on success or
+# failure so it never writes to stdout (which the real contest runner
+# repurposes for the wire protocol).
+# ============================================================================
+
+def _eager_warmup():
+    try:
+        warm_st = from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        warm_tt = new_tt()
+        warm_ss = new_search_state()
+        (w_moves, w_mscores, w_undo, w_killers, w_history,
+         w_hist, w_ctl, w_tctl, w_out) = warm_ss
+        w_ctl[C_MAXNODES] = 2000
+        iterative_deepening(
+            warm_st, 3, 2000,
+            w_moves, w_mscores, w_undo,
+            warm_tt[0], warm_tt[1], warm_tt[2], warm_tt[3], warm_tt[4],
+            w_killers, w_history, w_hist, 0, w_ctl, w_tctl, w_out)
+    except Exception:
+        pass
+
+
+_eager_warmup()
