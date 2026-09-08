@@ -8,6 +8,25 @@ nopython region; only FEN I/O and the get_move entry point are plain
 Python. See fastcore/REPORT.md in the dev repo for the full validation
 history (perft suite, cross-checks against python-chess, strength match
 results, and the eager-to-lazy compilation fix for the init budget).
+
+IMPL-005 (coordination/IMPROVEMENT-003.md) reduced-search fail-high
+verification candidate. Copied byte-for-byte from
+agent_eager_warmup_candidate.py ("v5"), with exactly one narrow change in
+negamax()'s late-move-reduction/PVS block: previously, a reduced-depth
+null-window search that returned `score >= beta` was accepted directly as a
+cutoff (killer/history update, break) with no full-depth confirmation --
+only the `alpha < score < beta` case triggered a full-depth re-search. Now,
+whenever `reduction > 0 and score > alpha` (which includes the score>=beta
+case), one extra full-depth null-window re-search runs first to confirm the
+reduced result actually holds at full depth, before falling through to the
+existing full-window PVS re-search logic. This directly targets the
+discrepancy phase 1 reproduced on 7 of 8 tested positions (see
+`ai chessathon results/improvement-003/lmr-fail-high-phase1/results.json`
+and the 2026-09-07 HANDOFFS.md entries) -- root move/score changed once this
+verification was added, on all 5 tournament-critical positions and 2 of 3
+held-out positions. No other pruning, evaluation, timing, quiescence, TT, or
+history-table code is touched; the eager warmup is unmodified. See
+`tests/test_lmr_verify_candidate.py` for focused coverage.
 """
 
 # ============================================================================
@@ -1484,6 +1503,16 @@ def negamax(st, depth, alpha, beta, ply, allow_null,
                              moves, mscores, undo,
                              tt_key, tt_depth, tt_flag, tt_val, tt_move,
                              killers, history, hist, hist_len + 1, ctl, tctl)
+            if reduction > 0 and score > alpha:
+                # IMPL-005: a reduced null-window search that beat alpha --
+                # including a fail-high against beta -- is not yet trustworthy;
+                # the reduction may have hidden a refutation. Re-verify once at
+                # full depth (still the same null window) before deciding
+                # whether this is a real improvement or a cutoff.
+                score = -negamax(st, depth - 1 + extension, np.int32(-alpha - 1), -alpha, ply + 1, True,
+                                 moves, mscores, undo,
+                                 tt_key, tt_depth, tt_flag, tt_val, tt_move,
+                                 killers, history, hist, hist_len + 1, ctl, tctl)
             if alpha < score < beta:
                 score = -negamax(st, depth - 1 + extension, -beta, -alpha, ply + 1, True,
                                  moves, mscores, undo,
