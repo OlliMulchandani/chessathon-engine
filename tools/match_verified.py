@@ -1,8 +1,8 @@
 """Clock-enforced local matches. Developer tooling, never submission code.
 
 Example:
-  .venv/bin/python tools/match_verified.py agent_eager_warmup_candidate.py agent.py \
-      --opening-count 2 --output-dir /tmp/chess-confirmation
+  python tools/match_verified.py old_agent.py agent.py \
+      --opening-count 2 --output-dir results/old-vs-new
 
 Fresh subprocesses, 90s initialization, 120s+0.5s, actual repetition/fifty-move
 draws and 300-ply adjudication. POSIX process groups are stopped between moves.
@@ -60,8 +60,7 @@ class Engine:
         self.log = None
         self.buffer = b""
         self.init_ms = None
-        # Harness-side diagnostics that must never affect scoring (see
-        # coordination/HANDOFFS.md HARNESS-002): a suspend-confirmation
+        # Harness-side diagnostics that must never affect scoring: a suspend-confirmation
         # timeout in pause() means the harness's own 1s waitpid loop missed
         # its deadline, not that the agent did anything wrong. Populated by
         # pause()'s callers below rather than raised, so a legal, on-time
@@ -204,8 +203,7 @@ class Engine:
                     # cleanup loop after the FIRST engine, leaking every
                     # sibling engine's process and replacing play_game's
                     # already-computed return value with this exception,
-                    # aborting the whole match campaign (see REV-002 finding
-                    # in tests/test_match_verified_review.py). Every engine's
+                    # aborting the whole match campaign. Every engine's
                     # close() must still be attempted regardless.
                     self.cleanup_problem = f"pid {self.proc.pid} did not exit within 5s of SIGKILL: {exc}"
             finally:
@@ -313,9 +311,8 @@ def play_game(white, black, fen, output_dir, *, time_ms=120000, inc_ms=500,
     finally:
         events.close()
         # Every engine must be attempted regardless of a sibling's close()
-        # raising or its wait() timing out (see REV-002 finding in
-        # tests/test_match_verified_review.py: an uncaught
-        # subprocess.TimeoutExpired from one engine's close() previously
+        # raising or its wait() timing out (previously an uncaught
+        # subprocess.TimeoutExpired from one engine's close()
         # stopped this loop after the first engine, leaking the other
         # engine's process, and replaced play_game's already-computed
         # return value with that exception, aborting the whole match
@@ -334,8 +331,7 @@ def play_game(white, black, fen, output_dir, *, time_ms=120000, inc_ms=500,
             # This write itself must not be allowed to escape `finally` and
             # replace the already-computed `return record` above -- the
             # exact same class of defect this fix set out to close, just one
-            # statement later (found independently by REV-003; see
-            # tests/test_match_verified_review_003.py). By this point every
+            # statement later (see tests/test_match_cleanup.py). By this point every
             # engine's close() has already been attempted, so there is
             # nothing left to leak; a failure here is a lost diagnostic, not
             # a lost game result or a leaked process.

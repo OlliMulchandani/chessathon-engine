@@ -164,12 +164,7 @@ class VerifiedMatchTests(unittest.TestCase):
 
 
 class HarnessInfraFailureTests(unittest.TestCase):
-    """HARNESS-002 desired-behavior regression tests for the two REV-002
-    findings recorded in tests/test_match_verified_review.py (reviewer-owned,
-    not modified here). Those adversarial tests demonstrated the BUGGY
-    behavior and are now expected to fail against this fixed harness -- that
-    is the correct outcome of a fix, not a regression; see
-    coordination/HANDOFFS.md HARNESS-002 for the explicit note."""
+    """A referee problem must never be scored as an engine's loss."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

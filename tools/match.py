@@ -10,7 +10,7 @@ trusting the engines, since that enforcement is the whole point of a
 pre-submission benchmark.
 
 Usage:
-    .venv/bin/python tools/match.py agent_classical_baseline.py agent.py \
+    python tools/match.py old_agent.py agent.py \
         --games-per-opening 2 --time-ms 8000 --inc-ms 100
 """
 
@@ -30,7 +30,7 @@ OPENINGS = [
     # names is actually what got reached. Expanded from an original 6-entry
     # list after a match run on that smaller pool suggested the noise floor
     # needed a bigger, genuinely varied sample rather than repeated games on
-    # the same handful of positions (see coordination/HANDOFFS.md).
+    # the same handful of positions.
     # Ruy Lopez
     "r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4",
     # Sicilian Open

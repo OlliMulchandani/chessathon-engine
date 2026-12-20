@@ -1,6 +1,5 @@
 """Focused regression tests for two bugs found in tools/analyze_rounds.py
-after its first real run (see coordination/HANDOFFS.md ANA-001 correction
-entry, 2026-09-05):
+after its first real run:
 
 1. `--screen-nodes`/`--deep-nodes` were parsed but never threaded through to
    the actual engine calls -- `screen_game`/`deep_recheck` referenced the

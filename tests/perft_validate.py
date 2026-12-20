@@ -1,4 +1,4 @@
-"""Correctness gate for the fastcore bitboard engine.
+"""Correctness checks for the move generator in agent.py.
 
 Four independent checks, all of which must pass before this backend is fit to
 build a search on:
@@ -10,7 +10,7 @@ build a search on:
   B. Published perft suite: the canonical chessprogramming.org positions.
      The published numbers are NOT taken on faith -- each one is first
      independently reproduced with python-chess's own move generator, and
-     only then compared against fastcore.
+     only then compared against engine.
 
   C. Cross-check at scale: >= 2000 distinct reachable positions drawn from
      random self-play walks and standard opening lines, each perft'd at
@@ -20,8 +20,8 @@ build a search on:
      backends must produce the *identical set* of UCI moves, not merely the
      same leaf count.
 
-Run:  python -m fastcore.perft_validate            (full run)
-      python -m fastcore.perft_validate --quick    (smaller, ~1 min)
+Run:  python tests/perft_validate.py            (full run)
+      python tests/perft_validate.py --quick    (smaller, ~1 min)
 """
 
 import argparse
@@ -36,13 +36,10 @@ import chess
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fastcore.bitboard import (          # noqa: E402
-    perft, gen_legal, new_buffers, make_move, unmake_move, in_check,
+from agent import (                      # noqa: E402
+    SIDE, compute_zobrist, from_fen, gen_legal, in_check, make_move,
+    move_to_uci, new_buffers, perft, to_fen, unmake_move,
 )
-from fastcore.fenio import (             # noqa: E402
-    from_fen, to_fen, move_to_uci, compute_zobrist,
-)
-from fastcore.tables import SIDE         # noqa: E402
 
 
 # --------------------------------------------------------------------------
@@ -89,7 +86,7 @@ def ref_perft_parallel(fen, depth, pool):
 
 
 # --------------------------------------------------------------------------
-# fastcore side
+# engine side
 # --------------------------------------------------------------------------
 
 def fc_perft(fen, depth, moves, undo):
@@ -174,7 +171,7 @@ SUITE = [
 
 # Depth ceilings: python-chess is the bottleneck, so it independently re-derives
 # the published numbers only up to a depth it can finish in reasonable time
-# (root-split across workers). fastcore is checked deeper.
+# (root-split across workers). engine is checked deeper.
 REF_MAX_NODES = 12_000_000
 FC_MAX_NODES = 20_000_000
 
@@ -454,18 +451,18 @@ def main():
                 status_ref = "too slow to re-derive"
                 ref_unverified.append((name, depth))
 
-            # B2: fastcore against the published number
+            # B2: engine against the published number
             if expected <= FC_MAX_NODES:
                 got_fc = fc_perft(fen, depth, moves, undo)
                 ok = got_fc == expected
                 if not ok:
-                    b_fails.append((name, depth, "fastcore", got_fc, expected))
+                    b_fails.append((name, depth, "engine", got_fc, expected))
                 status_fc = "OK" if ok else "*** MISMATCH ***"
             else:
                 got_fc = None
                 status_fc = "skipped (>%d nodes)" % FC_MAX_NODES
 
-            print("  %-19s d%d published=%-11d python-chess=%-11s fastcore=%s"
+            print("  %-19s d%d published=%-11d python-chess=%-11s engine=%s"
                   % (name, depth, expected,
                      status_ref if got_ref is None else str(got_ref),
                      status_fc if got_fc is None else
@@ -475,7 +472,7 @@ def main():
         suite_pool.join()
     print("\npublished values independently re-derived with python-chess: %d" % ref_confirmed)
     if ref_unverified:
-        print("published values too large to re-derive here (fastcore also skipped "
+        print("published values too large to re-derive here (engine also skipped "
               "or checked against publication only): %s"
               % ", ".join("%s d%d" % x for x in ref_unverified))
     if b_fails:
@@ -519,7 +516,7 @@ def main():
           % (len(fens), time.time() - t0, len(d_fails)))
     if d_fails:
         for f in d_fails[:10]:
-            print("    FEN: %s\n      only fastcore: %s\n      only python-chess: %s"
+            print("    FEN: %s\n      only engine: %s\n      only python-chess: %s"
                   % f)
         failures.append(("D", len(d_fails)))
     else:
@@ -531,7 +528,7 @@ def main():
     t0 = time.time()
     ours_all = [fc_perft(f, args.depth, moves, undo) for f in fens]
     t_fc = time.time() - t0
-    print("    fastcore side: %.1fs (%d total leaf nodes, %.0f nodes/s)"
+    print("    engine side: %.1fs (%d total leaf nodes, %.0f nodes/s)"
           % (t_fc, sum(ours_all), sum(ours_all) / max(t_fc, 1e-9)))
 
     t0 = time.time()
@@ -549,7 +546,7 @@ def main():
     print("    compared %d positions -- %d mismatches" % (len(fens), len(c_fails)))
     if c_fails:
         for f in c_fails[:10]:
-            print("      FEN: %s  fastcore=%d python-chess=%d" % f)
+            print("      FEN: %s  engine=%d python-chess=%d" % f)
         failures.append(("C", len(c_fails)))
 
     # deeper subset -- a stride sample across the whole set, with the sharp
@@ -581,7 +578,7 @@ def main():
               % (len(sub), sum(ours_sub), time.time() - t0, len(cd_fails)))
         if cd_fails:
             for f in cd_fails[:10]:
-                print("      FEN: %s  fastcore=%d python-chess=%d" % f)
+                print("      FEN: %s  engine=%d python-chess=%d" % f)
             failures.append(("C-deep", len(cd_fails)))
 
     if not any(k in ("C", "C-deep") for k, _ in failures):
@@ -604,8 +601,8 @@ def main():
         try:
             ours = fc_legal_ucis(fen, moves, undo)
         except Exception as exc:                      # noqa: BLE001
-            e_fails.append((fen, "fastcore raised %r" % exc, ""))
-            print("  %-58s *** fastcore RAISED %r ***" % (fen[:58], exc))
+            e_fails.append((fen, "engine raised %r" % exc, ""))
+            print("  %-58s *** engine RAISED %r ***" % (fen[:58], exc))
             continue
         if ours == theirs:
             e_checked += 1
@@ -614,7 +611,7 @@ def main():
             e_fails.append((fen, sorted(set(ours) - set(theirs)),
                             sorted(set(theirs) - set(ours))))
             print("  %-58s *** MISMATCH ***" % fen[:58])
-            print("        only fastcore: %s" % sorted(set(ours) - set(theirs)))
+            print("        only engine: %s" % sorted(set(ours) - set(theirs)))
             print("        only python-chess: %s" % sorted(set(theirs) - set(ours)))
     if e_fails:
         failures.append(("E", len(e_fails)))

@@ -1,6 +1,6 @@
 """Sanity + self-play harness for agent.py. Not part of the submission zip.
 
-Run with: .venv/bin/python tests/test_agent.py
+Run with: python tests/test_agent.py
 """
 
 import os
@@ -117,9 +117,7 @@ def test_repetition_draw_threshold_is_exact():
 
 
 def test_tablebase_integration():
-    # These guard the inlined copy in agent.py against drifting from the
-    # independently-tested tb/probe.py reference -- see tb/REPORT.md for how
-    # each of these was found as a real bug during that testing.
+    # Each check here covers a bug that was found and fixed in the table lookup.
     agent._reset_game_state()
     agent._tb_load()
     if agent._tb is None:

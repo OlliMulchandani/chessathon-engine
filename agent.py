@@ -1,38 +1,17 @@
-"""AI Chessathon entry (fastcore build): numba-JIT bitboard engine.
+"""A chess engine for the AI Chessathon, in one file.
 
-Merged from the fastcore/ package (tables.py, bitboard.py, engine.py,
-fenio.py, agent_fastcore.py) into one file, since the contest requires
-agent.py to be self-contained at the zip root. Move generation and the
-full search (eval, ordering, transposition table) run inside numba's
-nopython region; only FEN I/O and the get_move entry point are plain
-Python. See fastcore/REPORT.md in the dev repo for the full validation
-history (perft suite, cross-checks against python-chess, strength match
-results, and the eager-to-lazy compilation fix for the init budget).
+get_move(fen, time_left_ms) returns a move in UCI form, such as "e2e4".
 
-IMPL-005 (coordination/IMPROVEMENT-003.md) reduced-search fail-high
-verification candidate. Copied byte-for-byte from
-agent_eager_warmup_candidate.py ("v5"), with exactly one narrow change in
-negamax()'s late-move-reduction/PVS block: previously, a reduced-depth
-null-window search that returned `score >= beta` was accepted directly as a
-cutoff (killer/history update, break) with no full-depth confirmation --
-only the `alpha < score < beta` case triggered a full-depth re-search. Now,
-whenever `reduction > 0 and score > alpha` (which includes the score>=beta
-case), one extra full-depth null-window re-search runs first to confirm the
-reduced result actually holds at full depth, before falling through to the
-existing full-window PVS re-search logic. This directly targets the
-discrepancy phase 1 reproduced on 7 of 8 tested positions (see
-`ai chessathon results/improvement-003/lmr-fail-high-phase1/results.json`
-and the 2026-09-07 HANDOFFS.md entries) -- root move/score changed once this
-verification was added, on all 5 tournament-critical positions and 2 of 3
-held-out positions. No other pruning, evaluation, timing, quiescence, TT, or
-history-table code is touched; the eager warmup is unmodified. See
-`tests/test_lmr_verify_candidate.py` for focused coverage.
+The contest wanted a single Python file with no compiled binaries, so move
+generation and search are written for Numba, which compiles them when the
+module loads. Only FEN handling, time budgeting and get_move run as ordinary
+Python. Endgame tables are optional: without them the engine just searches.
 """
 
 # ============================================================================
 # tables.py
 # ============================================================================
-"""Precomputed lookup tables for the fastcore bitboard engine.
+"""Precomputed lookup tables for the bitboard engine.
 
 Everything here is built once at import time in plain Python and exposed as
 module-level numpy arrays. Numba freezes module-level numpy arrays as
@@ -795,10 +774,10 @@ def new_buffers(max_ply=MAX_PLY):
 # ============================================================================
 # engine.py
 # ============================================================================
-"""Full search + evaluation for the fastcore bitboard core, entirely inside
+"""Full search + evaluation for the bitboard core, entirely inside
 numba's nopython region.
 
-This is the second tier of the fastcore work. `bitboard.py` supplies validated
+The move-generation section above supplies validated
 move generation; this module puts negamax/PVS, the transposition table, move
 ordering, quiescence and evaluation on top of it -- all jitted, so a whole
 subtree is searched without ever returning to the Python interpreter. That is
@@ -845,8 +824,8 @@ _ZERO = np.uint64(0)
 _ONE = np.uint64(1)
 
 # --------------------------------------------------------------- evaluation
-# Values and piece-square formulas copied term-for-term from agent.py, with
-# piece indices remapped from python-chess's 1..6 to fastcore's 0..5.
+# Values and piece-square formulas carried over from the first, pure-Python version, with
+# piece indices remapped from python-chess's 1..6 to 0..5 here.
 
 MG_VALUE = np.array([82, 337, 365, 477, 1025, 0], dtype=np.int32)
 EG_VALUE = np.array([94, 281, 297, 512, 936, 0], dtype=np.int32)
@@ -1249,7 +1228,7 @@ def count_reps(hist, hist_len, key, halfmove):
 #
 # The name `time_up` and the (ctl, tctl) signature are kept deliberately:
 # this is called from ~15 places in search code that is already validated
-# by fastcore/perft_validate.py and fastcore/test_engine.py, and renaming
+# by tests/perft_validate.py and tests/test_agent.py, and renaming
 # or re-threading arguments through it would churn that code for no
 # behavioural gain. `tctl` is now unused here and reserved.
 
@@ -1504,7 +1483,7 @@ def negamax(st, depth, alpha, beta, ply, allow_null,
                              tt_key, tt_depth, tt_flag, tt_val, tt_move,
                              killers, history, hist, hist_len + 1, ctl, tctl)
             if reduction > 0 and score > alpha:
-                # IMPL-005: a reduced null-window search that beat alpha --
+                # A reduced null-window search that beat alpha --
                 # including a fail-high against beta -- is not yet trustworthy;
                 # the reduction may have hidden a refutation. Re-verify once at
                 # full depth (still the same null window) before deciding
@@ -1745,8 +1724,8 @@ def new_search_state():
 # ============================================================================
 # fenio.py
 # ============================================================================
-"""FEN parsing / serialisation and UCI move formatting for the fastcore
-bitboard state. Plain Python -- this runs once per root position, never in
+"""FEN parsing / serialisation and UCI move formatting for the bitboard
+state. Plain Python -- this runs once per root position, never in
 the search hot loop, so there is nothing to gain from jitting it.
 """
 
@@ -1887,35 +1866,12 @@ def move_to_uci(mv):
 
 
 # ============================================================================
-# agent_fastcore.py (contest entry point)
+# contest entry point
 # ============================================================================
-"""Contest-shaped shim around the fastcore JIT engine.
+"""The contest entry point: get_move(fen, time_left_ms) -> UCI move.
 
-Exposes `get_move(fen, time_left_ms) -> uci` so this candidate can be dropped
-into `tools/match.py` opposite the current `agent.py`.
-
-Per-game state (TT, history heuristic, killers, repetition memory) lives in this
-module's globals, so `tools/match.py`'s per-game module reload gives each game a
-clean slate -- while `fastcore.engine` itself is imported once per process and
-keeps its compiled code, so the JIT cost is paid once rather than per game.
-
-NOTE ON COMPILATION (updated -- was eager, now lazy): every `@njit` in
-`bitboard.py`/`engine.py` used to carry an explicit type signature, which forces
-numba to compile the whole call graph at import time (~8-26s measured on the dev
-machine, highly variable run to run). That put the entire compile cost inside the
-contest's hard 60s init budget, with no room for a slower sandbox core to run
-long and fail to start at all -- an unrecoverable "init" loss regardless of how
-strong the engine is once running.
-
-The signatures were removed so compilation happens lazily, on each function's
-first real call instead. Import is now ~0.15-0.3s. The same compile cost still
-happens -- it just lands inside the *first* `get_move`, which draws from the
-much more forgiving 120,000ms match clock rather than the 60,000ms init budget.
-Measured: first call ~26s (compile cascade + a shallow search), second call
-~1.5s (everything already compiled). The one real cost is a shallower first
-move, since its own time budget gets eaten by compilation before real search
-time -- a small, one-time strength cost far preferable to the failure mode it
-replaces. See REPORT.md for the full before/after measurement.
+Per-game state (transposition table, history, killers, repetition memory) lives
+in this module's globals, so each game should start in a fresh process.
 """
 
 import os
@@ -1947,14 +1903,8 @@ _FB_MOVES, _FB_UNDO = new_buffers()
 # (DTZ50''). No search depth can improve on it, so a hit short-circuits the
 # search entirely rather than feeding into it.
 #
-# This is a flattened copy of tb/probe.py, which is the validated
-# implementation and stays the reference (tb/REPORT.md documents the coverage,
-# the verification, and the three bugs found while building it). It is copied
-# rather than imported because the submission zip is a single flat directory:
-# agent.py and the .rtbw/.rtbz files sit side by side at the root, with no
-# tb/ package to import from. The probing logic below is unchanged from
-# tb/probe.py; only the table-directory lookup differs, since it now has two
-# layouts to cope with (see _tb_resolve_dir).
+# The contest zip was flat, so tables may sit next to this file or in
+# tb/syzygy/ (see _tb_resolve_dir).
 #
 # Three bugs from the original build, all preserved as fixed here -- each one
 # is a silent wrong answer if reintroduced:
@@ -1997,7 +1947,7 @@ def _tb_resolve_dir():
 
     Two layouts have to work. In the submission zip everything is flattened to
     the root, so the tables sit in the same directory as this file. In this
-    repo they live in tb/syzygy/. Probe for an actual .rtbw file rather than
+    repo they can live in tb/syzygy/. Probe for an actual .rtbw file rather than
     just a directory, so an empty or wrong directory falls through to the next
     candidate instead of loading nothing and reporting success.
     """

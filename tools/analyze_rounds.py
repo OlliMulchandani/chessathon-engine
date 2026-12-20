@@ -38,9 +38,9 @@ node budget, engine identity), so an interrupted run resumes for free and a
 second run over the same files does no redundant engine work.
 
 Usage:
-    .venv/bin/python tools/analyze_rounds.py \
-        --input-dir "~/Downloads/rounds 13-25" \
-        --output-dir "analysis/rounds-13-25" \
+    python tools/analyze_rounds.py \
+        --input-dir "games" \
+        --output-dir "results/analysis" \
         --team "blundered my queen 💔"
 """
 import argparse
@@ -55,7 +55,7 @@ import chess
 import chess.engine
 import chess.pgn
 
-STOCKFISH_DEFAULT = "/opt/homebrew/bin/stockfish"
+STOCKFISH_DEFAULT = "stockfish"
 SCREEN_NODES = 300_000
 DEEP_NODES = 2_000_000
 DEEP_PER_GAME = 3          # always deep-recheck at least this many per game
